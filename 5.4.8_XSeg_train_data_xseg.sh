@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 source env.sh
 
-# This launcher never signals a running trainer. SAEHD and this XSeg job
-# both need the GPU, so a second main.py train is refused.
-if pgrep -f "[m]ain.py train" >/dev/null; then
-    echo "A trainer is already running (main.py train). Nothing started."
+# Do not signal a running trainer. A second XSeg job is refused; SAEHD may stay up.
+if pgrep -af "[m]ain.py train" | grep -q -- "--model XSeg"; then
+    echo "An XSeg trainer is already running (main.py train --model XSeg). Nothing started."
     exit 1
 fi
 
@@ -21,6 +20,10 @@ if [ ! -f "$DFL_WORKSPACE/model_xseg/XSeg_data.dat" ]; then
         cp -n "$DFL_WORKSPACE/model/$name" "$DFL_WORKSPACE/model_xseg/$name"
     done
 fi
+
+export DFL_WORKERS=2
+export DFL_BATCH_SIZE=2
+export DFL_PREVIEW_TITLE="XSeg preview"
 
 "$DFL_PYTHON" "$DFL_SRC/main.py" train \
     --training-data-src-dir "$DFL_WORKSPACE/data_xseg/src" \
