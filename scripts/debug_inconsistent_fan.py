@@ -452,15 +452,126 @@ def queue_review(side):
     return 0
 
 
+def repair_one(parser, fan, path):
+    """Replace landmarks when masked FAN returns 68 points, then rewrite segments."""
+    from mainscripts.XSegUtil import parsing_to_ie_polys
+
+    dflimg = DFLIMG.load(path)
+    image = cv2_imread(str(path))
+    if dflimg is None or not dflimg.has_data() or image is None:
+        return {"name": path.name, "replaced": "no", "hits": None, "mean": None, "reason": "unreadable"}
+    raw = dflimg.get_dict().get("landmarks")
+    stored = np.asarray(raw, np.float32) if raw is not None else None
+    if stored is None or stored.shape != (68, 2):
+        stored = None
+    replaced = "no"
+    hits = None
+    mean = None
+    reason = ""
+    landmarks = stored
+    if stored is None:
+        reason = "bad-landmarks"
+    else:
+        try:
+            points, hits = run_masked_fan(parser, fan, image, stored)
+            dflimg.set_landmarks(np.asarray(points, np.float32))
+            landmarks = np.asarray(points, np.float32)
+            replaced = "yes"
+            mean = float(np.linalg.norm(landmarks - stored, axis=1).mean())
+        except FanCheckError as exc:
+            reason = exc.reason
+    parsing = parser.predict_parsing(image)
+    ie_polys = parsing_to_ie_polys(parsing, True, landmarks)
+    dflimg.get_dict().pop("seg_ie_polys_manual", None)
+    dflimg.set_seg_ie_polys(ie_polys)
+    dflimg.save()
+    return {
+        "name": path.name,
+        "replaced": replaced,
+        "hits": hits,
+        "mean": mean,
+        "reason": reason,
+    }
+
+
+def format_repair_row(row):
+    return (
+        f"{row['name']} landmarks {row['replaced']} "
+        f"hits {format_number(row['hits'])} mean {format_number(row['mean'], 1)} "
+        f"{row['reason']}".rstrip()
+    )
+
+
+def repair_failed(side):
+    failed_dir = DFL_WORKSPACE / f"data_{side}" / "aligned_failed"
+    review_dir = DFL_WORKSPACE / f"data_{side}" / "aligned_review"
+    model_file = DFL_SRC / "model_face_parser" / "resnet34.onnx"
+    if not failed_dir.is_dir():
+        print(f"{failed_dir} not found.", flush=True)
+        return 1
+    images = jpeg_paths(failed_dir)
+    if not images:
+        print(f"{failed_dir} has no JPEG files.", flush=True)
+        return 2
+    if not model_file.is_file():
+        print(f"{model_file} not found.", flush=True)
+        return 1
+    if trainer_running():
+        print("A trainer is already running (main.py train). The repair is starting anyway.", flush=True)
+
+    review_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        nn.initialize_main_env()
+        nn.initialize(nn.DeviceConfig.BestGPU(), data_format="NHWC")
+        parser = FaceParser(model_file)
+        fan = FANExtractor(landmarks_3D=False)
+    except Exception as exc:
+        print(f"init failed: {type(exc).__name__}: {exc}", flush=True)
+        return 1
+
+    print(f"repairing {failed_dir} -> {review_dir} ({len(images)} files)", flush=True)
+    rows = []
+    written = 0
+    for index, path in enumerate(images, start=1):
+        dest = review_dir / path.name
+        if dest.exists():
+            print(f"{path.name} skipped, already in aligned_review", flush=True)
+            continue
+        shutil.copy2(path, dest)
+        try:
+            row = repair_one(parser, fan, dest)
+        except Exception as exc:
+            print(f"{path.name} {type(exc).__name__}: {exc}", flush=True)
+            row = {"name": path.name, "replaced": "no", "hits": None, "mean": None, "reason": "fan-failed"}
+        rows.append(row)
+        written += 1
+        print(format_repair_row(row), flush=True)
+        if index % 50 == 0 or index == len(images):
+            print(f"repaired {index}/{len(images)}", flush=True)
+
+    reasons_path = review_dir / "reasons.txt"
+    lines = [f"# copied {written} of {len(images)}"]
+    lines.extend(format_repair_row(row) for row in rows)
+    reasons_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"copied {written}", flush=True)
+    print(reasons_path, flush=True)
+    if written == 0:
+        return 2
+    return 0
+
+
 def main(argv):
     if len(argv) == 3 and argv[1] == "segments":
         return apply_segments(argv[2])
+    if len(argv) == 3 and argv[1] == "repair" and argv[2] in ("src", "dst"):
+        return repair_failed(argv[2])
     if len(argv) == 3 and argv[1] == "queue" and argv[2] in ("src", "dst"):
         return queue_review(argv[2])
     if len(argv) == 3 and argv[1] == "requeue" and argv[2] in ("src", "dst"):
         return requeue(argv[2])
     if len(argv) != 2 or argv[1] not in ("src", "dst"):
         print("usage: debug_inconsistent_fan.py {src,dst}", file=sys.stderr)
+        print("       debug_inconsistent_fan.py repair {src,dst}", file=sys.stderr)
         print("       debug_inconsistent_fan.py queue {src,dst}", file=sys.stderr)
         print("       debug_inconsistent_fan.py requeue {src,dst}", file=sys.stderr)
         print("       debug_inconsistent_fan.py segments <folder>", file=sys.stderr)

@@ -3,6 +3,7 @@
 #
 #   ./0.sh            menu interactif (terminal requis)
 #   ./0.sh 6.1.1      lance ce script et quitte avec son code
+#   ./0.sh 5.4.10 dossier   transmet dossier au script
 #
 # Un préfixe (6 ou 6.1) affiche les scripts correspondants et n'en lance aucun.
 
@@ -116,10 +117,11 @@ resolve_query() {
 
 dispatch_cli() {
   local query="$1"
+  shift
   resolve_query "$query"
   case $? in
     0)
-      bash "$RESOLVE_FILE"
+      bash "$RESOLVE_FILE" "$@"
       exit $?
       ;;
     2)
@@ -139,17 +141,19 @@ interactive() {
   while true; do
     print_menu
     echo
-    if ! read -r -p "Id (vide, q ou quit pour quitter) : " query; then
+    if ! read -r -p "Id (vide, q ou quit pour quitter) : " line; then
       echo
       exit 0
     fi
-    if [[ -z "$query" || "$query" == "q" || "$query" == "quit" ]]; then
+    if [[ -z "$line" || "$line" == "q" || "$line" == "quit" ]]; then
       exit 0
     fi
+    read -r -a words <<< "$line"
+    query="${words[0]}"
     resolve_query "$query"
     rc=$?
     if [[ $rc -eq 0 ]]; then
-      bash "$RESOLVE_FILE"
+      bash "$RESOLVE_FILE" "${words[@]:1}"
       rc=$?
       echo "terminé : $rc"
       echo
@@ -167,13 +171,9 @@ interactive() {
 }
 
 main() {
-  if [[ $# -gt 1 ]]; then
-    echo "usage: $(basename "$0") [ID]" >&2
-    exit 2
-  fi
   load_scripts
-  if [[ $# -eq 1 ]]; then
-    dispatch_cli "$1"
+  if [[ $# -ge 1 ]]; then
+    dispatch_cli "$@"
   fi
   if [[ ! -t 0 ]]; then
     echo "0.sh : menu interactif : un terminal est requis" >&2
